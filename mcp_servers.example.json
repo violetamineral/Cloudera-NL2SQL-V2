@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "cdp": {
+      "command": "python",
+      "args": [
+        "/home/cdsw/mcp_server.py"
+      ],
+      "auth": "knox"
+    },
+    "cdp_app": {
+      "type": "http",
+      "url": "https://cdp-mcp.<cai-domain>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CAI_APP_API_KEY}"
+      },
+      "auth": "knox",
+      "knox_header": "X-Knox-Token",
+      "disabled": true
+    }
+  }
+}
