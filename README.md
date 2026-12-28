@@ -40,7 +40,7 @@ Cloudera AI Inference의 LLM이 **MCP 도구**(Impala/Iceberg · Atlas · Ranger
 근거 번호는 LLM이 고르므로 문장과 꼭 맞지 않거나 빠질 수 있습니다. 목록에 없는 번호는 자동으로 지웁니다.
 
 ## 화면 언어: 한국어 · English
-처음에는 **브라우저의 기본 언어**를 따릅니다. 한국어면 한국어, 그 밖에는 영어입니다. 오른쪽 위 **톱니바퀴 > 언어 · Language**에서 바꾸면 그 브라우저에 기억됩니다. 메뉴와 설정, 답변, 내려받는 파일의 제목이 함께 바뀝니다. 데이터 값과 Atlas 용어 이름, 이미 받은 답변은 번역하지 않습니다.
+기본값은 **자동 · Auto**로, **브라우저의 기본 언어**를 따릅니다. 한국어면 한국어, 그 밖에는 영어입니다. 오른쪽 위 **톱니바퀴 > 언어 · Language**에서 한국어나 English를 고르면 그 브라우저에서 고정되고, **자동 · Auto**를 고르면 다시 브라우저 언어를 따릅니다. 메뉴와 설정, 답변, 내려받는 파일의 제목이 함께 바뀝니다. 데이터 값과 Atlas 용어 이름, 이미 받은 답변은 번역하지 않습니다.
 
 <img src="docs/images/v2-language-ko.png" width="330" alt="언어 설정"> <img src="docs/images/v2-language-en.png" width="330" alt="영어로 바꾼 화면">
 
@@ -134,7 +134,7 @@ Click `Sources` to see which columns of which tables an answer used. This comes 
 The LLM chooses the evidence numbers, so they may not match a sentence exactly or may be missing. Numbers that are not in the list are removed automatically.
 
 ## Display language: Korean · English
-The app first follows the **browser's default language**: Korean for Korean, English for anything else. Change it under **gear icon > 언어 · Language** at the top right, and that browser remembers it. Menus, settings, answers and headings in downloaded files all change. Data values, Atlas term names and answers you already have are not translated.
+The default is **자동 · Auto**, which follows the **browser's default language**: Korean for Korean, English for anything else. Pick 한국어 or English under **gear icon > 언어 · Language** at the top right to fix the language in that browser, or pick **자동 · Auto** to follow the browser again. Menus, settings, answers and headings in downloaded files all change. Data values, Atlas term names and answers you already have are not translated.
 
 <img src="docs/images/v2-language-en.png" width="330" alt="Language setting"> <img src="docs/images/v2-language-ko.png" width="330" alt="Screen switched to Korean">
 
