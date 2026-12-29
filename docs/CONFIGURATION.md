@@ -64,6 +64,11 @@ Atlas(31443)나 Ranger(6182) 같은 서비스 직접 주소는 Kerberos(Negotiat
 | `SUGGESTIONS_JSON` | 코드 기본값 | 첫 화면 예제 질문 목록(JSON 배열). 화면에는 무작위로 3개가 나옵니다 |
 | `TEST_USERS` | `test_user` | 관리자의 "일반 사용자로 보기"에 쓰는 계정 이름 |
 | `OPENSEARCH_MODEL_ID` | (없음) | OpenSearch 의미 검색(neural)에 쓸 임베딩 모델 ID |
+| `DOCS_INDEX` | `docs_main` | 문서 통합 검색의 기본 인덱스 |
+| `EMBED_BASE_URL`, `EMBED_MODEL`, `EMBED_INPUT` | (없음), (없음), `none` | 문서 통합 검색의 텍스트 임베딩. 문서를 넣을 때와 같은 값이어야 합니다 |
+| `EMBED_API_KEY` | (없음) | 임베딩·리랭커 서버의 키 |
+| `IMAGE_EMBED_MODEL`, `RERANK_MODEL` | (없음) | 이미지 임베딩과 리랭커 모델 ID(선택). 주소가 다르면 `IMAGE_EMBED_BASE_URL`, `RERANK_BASE_URL` |
+| `RERANK_TOP` | `30` | 리랭커로 다시 정렬할 후보 수 |
 | `KRB_REALM` | krb5.conf의 기본 realm | Kerberos realm |
 | `KRB_CACHE_DIR` | `/tmp/_chat_krb_<uid>` | 사용자 티켓을 두는 폴더 |
 | `ENABLE_WRITE_TOOLS` | `false` | Ranger 정책 생성 같은 쓰기 도구를 켭니다 |
@@ -156,13 +161,14 @@ Knox 서버와 Kerberos 서버를 함께 켜 두면 사용자가 **내 인증**�
 ---
 
 ## 5. CSS(OpenSearch, 비정형) 테스트 전에 준비할 것
-1. 문서를 인덱싱합니다. 의미 검색을 쓰려면 벡터 필드와 임베딩 모델을 등록하고, 그 모델 ID를 서비스 주소의 "OpenSearch 모델 ID"에 넣습니다.
+1. Ontology Manager에서 문서를 넣고, 관리자 설정 → 서비스 주소의 문서 검색 항목(인덱스, 임베딩 주소·모델·키, 이미지 모델, 리랭커)에 **같은 값**을 넣습니다. 챗봇이 모델을 직접 부르므로 OpenSearch에 모델을 등록하지 않아도 됩니다. 문서 단위 권한은 OpenSearch가 걸러 주므로, Ontology Manager의 **권한 적용 확인**이 통과했는지 먼저 확인하세요.
 2. **Knox 경로를 정합니다.** 지금 `cdp-proxy-token/opensearch`는 Knox ACL 때문에 403입니다. Knox 관리자에게 아래 둘 중 하나를 요청하세요.
    - `cdp-proxy-token`의 opensearch ACL에 사용자·그룹 추가
    - `cdp-proxy`에 opensearch 서비스 추가
 3. 관리자 설정 → MCP 서버 → 도구 실행 테스트로 확인합니다.
    - `opensearch_list_indices`로 인덱스 목록이 나오는지
-   - `opensearch_search` 또는 `opensearch_semantic_search`가 동작하는지
+   - `opensearch_document_search`에 `{"query_text": "벨트가 쏠릴 때 조치"}`를 넣어 결과가 나오고 `notes`가 비어 있는지
+   - 답변 속 이미지는 보는 사람의 권한으로 읽습니다(`/doc-image/…`). 볼 권한이 없으면 문서 이름만 보입니다. 통합 MCP를 stdio로 실행할 때만 됩니다
 4. 진행 단계에는 `🔎 문서`로 표시됩니다.
 
 ## 6. 배포 후 확인 순서

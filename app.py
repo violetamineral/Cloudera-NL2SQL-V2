@@ -192,6 +192,9 @@ DEFAULT_SYSTEM_PROMPT = """당신은 Cloudera Data Platform(CDP) 데이터 어�
 - 권한 오류(403/AuthorizationException)가 나면 다른 방법으로 우회하지 말고, 사용자에게 권한이 없다고 알려 주세요.
 - 답변은 한국어로, 핵심 요약을 먼저 쓰고 표가 필요하면 마크다운 표로 보여 주세요."""
 
+DOCS_KEYS = ("embed_base_url", "embed_model", "embed_input", "embed_api_key", "image_embed_model", "image_embed_base_url",
+             "rerank_model", "rerank_base_url", "rerank_top", "docs_index")
+DOCS_DEFAULTS = {"embed_input": "none", "rerank_top": "30", "docs_index": "docs_main"}
 DEFAULT_SETTINGS = {
     "llm": {"base_url": os.environ.get("LLM_BASE_URL", "").rstrip("/"), "model": os.environ.get("LLM_MODEL", ""),
             "api_key": os.environ.get("LLM_API_KEY", ""), "temperature": 0.1, "max_tokens": 4096,
@@ -210,6 +213,8 @@ DEFAULT_SETTINGS = {
     # CDP 서비스 주소: 통합 MCP(stdio)를 실행할 때 환경변수로 넘깁니다 → 바꾸면 다음 질문부터 반영(앱 재시작 불필요)
     "services": {"atlas_url": os.environ.get("ATLAS_URL", ""), "ranger_url": os.environ.get("RANGER_URL", ""),
                  "opensearch_url": os.environ.get("OPENSEARCH_URL", ""), "opensearch_model_id": os.environ.get("OPENSEARCH_MODEL_ID", ""),
+                 # 문서 통합 검색에 쓰는 모델 서버 (Ontology Manager 의 관리 > 문서 검색 과 같은 값)
+                 **{k: os.environ.get(k.upper(), DOCS_DEFAULTS.get(k, "")) for k in DOCS_KEYS},
                  "impala_host": os.environ.get("IMPALA_HOST", ""), "impala_port": os.environ.get("IMPALA_PORT", "443"),
                  "impala_http_path": os.environ.get("IMPALA_HTTP_PATH", "cliservice"),
                  "impala_database": os.environ.get("IMPALA_DATABASE", "default"), "impala_auth": os.environ.get("IMPALA_AUTH", "jwt"),
@@ -226,7 +231,7 @@ DEFAULT_SETTINGS = {
              "service_user": "", "service_password": "", "verify_ssl": True, "ca_bundle": os.environ.get("CA_BUNDLE", "")},
 }
 SECRET_FIELDS = {("llm", "api_key"), ("llm", "cdp_private_key"), ("iceberg", "password"), ("iceberg", "jwt"),
-                 ("knox", "service_password")}
+                 ("knox", "service_password"), ("services", "embed_api_key")}
 MASK = "••••••••"
 _SETTINGS = {"data": None}
 
@@ -294,7 +299,8 @@ def _expand(v):
 SERVICE_ENV = {"atlas_url": "ATLAS_URL", "ranger_url": "RANGER_URL", "opensearch_url": "OPENSEARCH_URL",
                "opensearch_model_id": "OPENSEARCH_MODEL_ID", "impala_host": "IMPALA_HOST", "impala_port": "IMPALA_PORT",
                "impala_http_path": "IMPALA_HTTP_PATH", "impala_database": "IMPALA_DATABASE", "impala_auth": "IMPALA_AUTH",
-               "knox_auth_mode": "KNOX_AUTH_MODE", "ca_bundle": "CA_BUNDLE", "verify_ssl": "VERIFY_SSL"}
+               "knox_auth_mode": "KNOX_AUTH_MODE", "ca_bundle": "CA_BUNDLE", "verify_ssl": "VERIFY_SSL",
+               **{k: k.upper() for k in DOCS_KEYS}}
 
 
 def service_env() -> dict:
@@ -302,6 +308,20 @@ def service_env() -> dict:
     svc = _expand(get_settings()["services"])
     return {env: ("true" if svc.get(k) else "false") if isinstance(svc.get(k), bool) else str(svc.get(k) or "")
             for k, env in SERVICE_ENV.items()}
+
+
+def embed_key(svc: dict) -> str:
+    """문서 검색용 모델 서버의 키. 비워 두면 LLM 과 같은 서버이거나 CDP Access Key 방식일 때 LLM 의 토큰을 씁니다."""
+    from urllib.parse import urlsplit
+    llm, base = _expand(get_settings()["llm"]), svc.get("EMBED_BASE_URL") or ""
+    if svc.get("EMBED_API_KEY") or not base:
+        return svc.get("EMBED_API_KEY") or ""
+    try:
+        same = urlsplit(base).netloc == urlsplit(llm.get("base_url") or "").netloc
+        return llm_key(llm) if same or llm_auth_mode(llm) == "cdp_access_key" else ""
+    except Exception as e:  # noqa: BLE001  (키를 못 받아도 다른 도구는 쓸 수 있어야 합니다)
+        log.warning("embed key: %s", scrub(str(e))[:200])
+        return ""
 
 
 def cdp_jwt() -> str:
@@ -1324,6 +1344,33 @@ def llm_chat(cfg: dict, messages: list, tools=None) -> dict:
 # MCP 클라이언트
 # ---------------------------------------------------------------------------
 
+def stdio_env(srv: dict, cred, auth: str) -> dict:
+    """stdio MCP 프로세스의 환경변수: 서비스 주소 + 이 사용자의 인증."""
+    env = {k: v for k, v in os.environ.items() if k not in ("KNOX_TOKEN", "CDSW_APP_PORT", "CDP_AUTH", *SERVICE_ENV.values())}
+    common = service_env()  # 관리 화면의 서비스 주소 (재시작 없이 반영)
+    if auth in ("knox", "kerberos"):
+        common["EMBED_API_KEY"] = embed_key(common)
+    else:
+        common.pop("EMBED_API_KEY", None)  # 다른 MCP 서버에는 키를 넘기지 않습니다
+    if auth == "kerberos":  # Knox 주소는 Kerberos로 쓸 수 없으므로 인증서와 모델 설정만 물려받고, 주소는 스크립트의 env에서 받습니다
+        common = {k: v for k, v in common.items() if k in ("CA_BUNDLE", "VERIFY_SSL", "IMPALA_DATABASE", "OPENSEARCH_MODEL_ID", *(k.upper() for k in DOCS_KEYS))}
+    env.update(common)
+    env.update({k: str(v) for k, v in (srv.get("env") or {}).items()})
+    env["MCP_TRANSPORT"] = "stdio"
+    # 사용자 티켓이 없으면 없는 파일을 가리켜, 앱을 띄운 사람의 기본 티켓으로 넘어가지 않게 합니다
+    env["KRB5CCNAME"] = (cred.ccache if auth == "kerberos" and cred.mode == "kerberos" else "") or NO_CCACHE
+    for k in ("KRB5_KTNAME", "KRB5_CLIENT_KTNAME"):
+        env.pop(k, None)
+    if auth == "kerberos":
+        env["CDP_AUTH"] = "kerberos"
+    token = cred.token if auth in ("knox", "knox_optional") else ""
+    if token:
+        env["KNOX_TOKEN"] = token
+        if knox_passcode_for(token):
+            env["KNOX_PASSCODE"] = knox_passcode_for(token)
+    return env
+
+
 async def mcp_open(stack: AsyncExitStack, srv: dict, knox_token: str):
     from datetime import timedelta
     from mcp import ClientSession
@@ -1336,23 +1383,7 @@ async def mcp_open(stack: AsyncExitStack, srv: dict, knox_token: str):
         from mcp.client.stdio import stdio_client
         cmd = srv.get("command") or "python"
         cmd = sys.executable if cmd in ("python", "python3") else cmd
-        env = {k: v for k, v in os.environ.items() if k not in ("KNOX_TOKEN", "CDSW_APP_PORT", "CDP_AUTH", *SERVICE_ENV.values())}
-        common = service_env()  # 관리 화면의 서비스 주소 (재시작 없이 반영)
-        if auth == "kerberos":  # Knox 주소는 Kerberos로 쓸 수 없으므로 인증서 설정만 물려받고, 주소는 스크립트의 env에서 받습니다
-            common = {k: v for k, v in common.items() if k in ("CA_BUNDLE", "VERIFY_SSL", "IMPALA_DATABASE", "OPENSEARCH_MODEL_ID")}
-        env.update(common)
-        env.update({k: str(v) for k, v in (srv.get("env") or {}).items()})
-        env["MCP_TRANSPORT"] = "stdio"
-        # 사용자 티켓이 없으면 없는 파일을 가리켜, 앱을 띄운 사람의 기본 티켓으로 넘어가지 않게 합니다
-        env["KRB5CCNAME"] = (cred.ccache if auth == "kerberos" and cred.mode == "kerberos" else "") or NO_CCACHE
-        for k in ("KRB5_KTNAME", "KRB5_CLIENT_KTNAME"):
-            env.pop(k, None)
-        if auth == "kerberos":
-            env["CDP_AUTH"] = "kerberos"
-        if knox_token:
-            env["KNOX_TOKEN"] = knox_token
-            if knox_passcode_for(knox_token):
-                env["KNOX_PASSCODE"] = knox_passcode_for(knox_token)
+        env = stdio_env(srv, cred, auth)
         log.info("mcp stdio start: %s %s", cmd, srv.get("args"))
         read, write = await stack.enter_async_context(
             stdio_client(StdioServerParameters(command=cmd, args=[str(a) for a in srv.get("args") or []], env=env),
@@ -2037,6 +2068,33 @@ def brand_logo():
         if BRAND_LOGO_REMOTE.startswith("https://"):
             return Response(status=302, headers={"Location": BRAND_LOGO_REMOTE})
         abort(404)
+
+
+DOC_IMAGE = re.compile(r"!\[([^\]]*)\]\(/doc-image/[^)\s]*\)")
+
+
+@app.get("/doc-image/<index>/<image_id>")
+def doc_image(index, image_id):
+    """문서 속 이미지. 답변을 만든 사람이 아니라 지금 보는 사람의 권한으로 읽습니다."""
+    if not re.fullmatch(r"docs_[a-z0-9][a-z0-9_-]{0,60}", index) or not re.fullmatch(r"[0-9a-f]{16}-[0-9a-f]{8}-[0-9a-f]{16}", image_id):
+        abort(404)
+    cred = cred_active(current_user())
+    srv = next((s for s in map(_expand, get_settings()["mcp_servers"]) if s.get("enabled", True) and srv_auth(s) == cred.mode and
+                (s.get("transport") or "http").lower() == "stdio" and any(str(a).endswith("mcp_server.py") for a in s.get("args") or [])), None)
+    if not cred.ok or not srv:
+        abort(404)
+    cmd = sys.executable if (srv.get("command") or "python") in ("python", "python3") else srv["command"]
+    try:
+        p = subprocess.run([cmd, *map(str, srv["args"]), "--doc-image", index, image_id], env=stdio_env(srv, cred, cred.mode),
+                           capture_output=True, text=True, timeout=90)
+        d = json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError) as e:
+        log.warning("doc image: %s", type(e).__name__)
+        abort(404)
+    if d.get("error") or d.get("mime") not in ("image/png", "image/jpeg"):
+        log.info("doc image: %s", scrub(str(d.get("error")))[:200])
+        abort(404)
+    return Response(base64.b64decode(d["data"]), mimetype=d["mime"], headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/logout")
@@ -3246,6 +3304,7 @@ def export_file(fmt):
         abort(404)
     d = request.get_json(silent=True) or {}
     d["user"] = user
+    d["answer"] = DOC_IMAGE.sub(r"[\1]", str(d.get("answer") or ""))  # 파일에는 이미지 주소 대신 문서 이름만 남깁니다
     d["rows"] = (d.get("rows") or [])[:20000]
     fn, mime = EXPORTERS[fmt]
     try:
@@ -3585,6 +3644,7 @@ table{font-size:13px}th{background:#ededfb;font-size:12px}.dark th{background:#2
 .a .md .hv{color:inherit;font-weight:600}.dark .a .md .hv{color:inherit}
 .kpi-warn{border-radius:8px;padding:8px 12px;font-size:13px}.kpi-warn b{font-size:13px}
 .live{display:flex;align-items:center;gap:9px;padding:4px 0;font-size:13.5px}.live .elapsed{margin-left:0}
+.docimg{display:inline-block;margin:6px 10px 6px 0;max-width:min(420px,100%);vertical-align:top;text-decoration:none;font-size:12px}.docimg img{display:block;max-width:100%;max-height:320px;border:1px solid var(--line);border-radius:8px}.docimg span{display:block;margin-top:4px;overflow-wrap:anywhere}.docimg.gone img{display:none}
 .cite{display:inline-block;min-width:18px;padding:0 5px;margin:0 2px;border-radius:5px;background:var(--bluesoft);color:var(--link);font-size:11px;font-weight:600;line-height:18px;vertical-align:1px}
 .cite:hover,.cite.on{background:var(--blue);color:#fff}
 .vbar{display:flex;margin:8px 0 -4px}.vtabs{border:0;padding:0;background:none}.vtabs button{padding:5px 7px;border-radius:6px}
@@ -3733,8 +3793,9 @@ document.addEventListener("click",e=>{if(!e.target.closest(".menu"))$("menu").cl
 document.querySelectorAll("[data-logout]").forEach(a=>{a.href=CFG.logoutUrl;a.onclick=e=>{if(!confirm("로그아웃할까요?"))e.preventDefault()}});
 
 /* ---------- 마크다운 (외부 라이브러리 없이) ---------- */
+const docImg=(m,alt,u)=>{alt=alt.replace(/[*`]/g,"");return '<a class="docimg" href=".'+u+'" target="_blank" rel="noopener"><img src=".'+u+'" alt="'+alt+'" loading="lazy" onerror="this.parentNode.classList.add(\'gone\')"><span>'+alt+"</span></a>"};
 function inline(s){
-  return s.replace(/`([^`]+)`/g,(m,c)=>"\u0000"+btoa(unescape(encodeURIComponent(c)))+"\u0000")
+  return s.replace(/!\[([^\]]*)\]\((\/doc-image\/docs_[a-z0-9_-]+\/[0-9a-f-]+)\)/g,docImg).replace(/`([^`]+)`/g,(m,c)=>"\u0000"+btoa(unescape(encodeURIComponent(c)))+"\u0000")
    .replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g,"$1<em>$2</em>")
    .replace(/\[\^(\d+)\]/g,'<button class="cite" data-rf="k$1" title="근거 $1 보기">$1</button>')
    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
@@ -4038,6 +4099,10 @@ const FIELDS={
     ["max_chars","LLM에 넣을 최대 글자 수","30000","number"],["hide_explore_tools","온톨로지에 테이블이 있으면 DB/테이블 목록 도구 숨기기","","bool"]],
   services:[["atlas_url","Atlas","https://<knox>:8443/gateway/cdp-proxy-api/atlas/api/atlas","addr"],["ranger_url","Ranger","https://<knox>:8443/gateway/cdp-proxy-api/ranger","addr"],
     ["opensearch_url","OpenSearch (CSS)","https://<knox>:8443/gateway/cdp-proxy-api/opensearch","addr"],["opensearch_model_id","OpenSearch 임베딩 모델 ID (semantic 검색, 선택)"],
+    ["docs_index","문서 인덱스 (Ontology Manager에서 저장한 이름)","docs_main"],["embed_base_url","문서 검색 임베딩 주소","https://model-server.<domain>/v1","addr"],["embed_model","문서 검색 임베딩 모델 ID (문서를 넣을 때와 같은 값)","BAAI/bge-m3"],
+    ["embed_input","임베딩 입력 방식: none | e5 | nvidia","none"],["embed_api_key","임베딩·리랭커 API 키 (비우면 LLM과 같은 서버이거나 CDP Access Key 방식일 때 LLM 토큰)","","password"],
+    ["image_embed_model","이미지 임베딩 모델 ID (선택)","google/siglip2-base-patch16-224"],["image_embed_base_url","이미지 임베딩 주소 (비우면 임베딩 주소와 같음)","","addr"],
+    ["rerank_model","리랭커 모델 ID (선택)","BAAI/bge-reranker-v2-m3"],["rerank_base_url","리랭커 주소 (비우면 임베딩 주소와 같음)","","addr"],["rerank_top","리랭커로 다시 정렬할 후보 수 (1~100)","30"],
     ["impala_host","Impala 호스트 (Knox 경유면 Knox 호스트)","","addr"],["impala_port","Impala 포트","443"],["impala_http_path","Impala HTTP path","gateway/cdp-proxy-api/impala"],
     ["impala_database","Impala 기본 DB","default"],["impala_auth","Impala 인증: jwt | passcode | ldap","jwt"],["knox_auth_mode","REST 인증 우선 방식: bearer | cookie | basic (실패하면 나머지도 시도)","bearer"],
     ["ca_bundle","CA 인증서 파일 경로","/home/cdsw/certs/cluster_ca.pem"],["verify_ssl","SSL 인증서 확인","","bool"]],
@@ -4338,7 +4403,7 @@ function pickAnswer(ans){  // LLM 답변에서 첫 제목, 첫 설명 한 줄, �
       out.table={cols:head,rows:body};break;
     }
     const tl=l.trim();
-    if(!out.desc&&tl&&!/^([-*+]|\d+\.)\s|^&gt;|^>/.test(tl)&&!/^\**\s*(SQL|결과)/i.test(tl))out.desc=tl;
+    if(!out.desc&&tl&&!/^([-*+]|\d+\.)\s|^&gt;|^>|^!\[/.test(tl)&&!/^\**\s*(SQL|결과)/i.test(tl))out.desc=tl;
   }
   if(!out.table&&cs){const r=parseCSV(cs[1].trim());if(r.length)out.table={cols:r[0],rows:r.slice(1)}}
   return out;
@@ -4634,7 +4699,7 @@ const TOOL_KO={whoami:"사용자 확인",impala_execute_query:"SQL 실행",impal
   ranger_list_services:"권한 서비스",ranger_search_policies:"권한 정책",ranger_get_policy:"권한 정책 상세",ranger_list_roles:"권한 역할",
   ranger_get_user_roles:"내 권한 역할",ranger_list_users:"사용자",ranger_list_groups:"그룹",ranger_search_access_audits:"접근 감사",
   ranger_create_policy:"권한 정책 생성",opensearch_list_indices:"인덱스 목록",opensearch_get_mapping:"인덱스 구조",opensearch_search:"문서 검색",
-  opensearch_semantic_search:"의미 검색",opensearch_count:"문서 수",opensearch_cluster_health:"검색 상태"};
+  opensearch_semantic_search:"의미 검색",opensearch_document_search:"문서 통합 검색",opensearch_count:"문서 수",opensearch_cluster_health:"검색 상태"};
 const nm=n=>String(n||"").replace(/^.*__/,"");  // 'Cloudera__impala_list_tables' 같은 서버 접두어 제거
 const toolKo=n=>(n=nm(n),TOOL_KO[n]||String(n||"도구").replace(/^(impala|atlas|ranger|opensearch|iceberg)_/,"").replace(/_/g," "));
 const toolIc=n=>(n=nm(n),/^impala|^iceberg/.test(n||""))?"🗄":/^atlas/.test(n||"")?"🧭":/^ranger/.test(n||"")?"🛡":/^opensearch/.test(n||"")?"🔎":n==="whoami"?"👤":"🛠";

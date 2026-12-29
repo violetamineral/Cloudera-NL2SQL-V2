@@ -35,6 +35,11 @@ Kerberos로 연결할 때 (Knox를 거치지 않고 서비스에 바로 연결, 
   ATLAS_URL            예: https://<knox>/<dl>/cdp-proxy-api/atlas/api/atlas
   OPENSEARCH_URL       예: https://<knox>/<dh>/cdp-proxy-api/opensearch  또는 https://<host>:9200
   OPENSEARCH_MODEL_ID  (선택) neural(semantic) 검색에 쓸 임베딩 모델 ID
+  # 문서 통합 검색(opensearch_document_search): Ontology Manager 로 문서를 넣을 때와 같은 모델이어야 함
+  EMBED_BASE_URL, EMBED_MODEL, EMBED_INPUT(none|e5|nvidia), EMBED_API_KEY
+  IMAGE_EMBED_MODEL, RERANK_MODEL, RERANK_TOP(30)      (선택) 비우면 이미지 벡터 검색과 리랭커를 쓰지 않음
+  IMAGE_EMBED_BASE_URL, RERANK_BASE_URL                (선택) 비우면 EMBED_BASE_URL 과 같은 서버
+  DOCS_INDEX           (선택) 문서 인덱스 이름, 기본 docs_main
   <SVC>_AUTH_MODE      (선택) 서비스별 인증 방식 (RANGER_AUTH_MODE 등). 값은 KNOX_AUTH_MODE와 같음
   <SVC>_USER/<SVC>_PASSWORD (선택) Knox 토큰이 없을 때 쓸 서비스 계정 (데모용)
 """
@@ -45,6 +50,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -884,7 +890,143 @@ def opensearch_search(index: str, query_dsl: str = "", size: int = 10) -> str:
     return _hits(rest("opensearch", "POST", f"/{requests.utils.quote(index)}/_search", body=body), body["size"])
 
 
+EMBED = {"base": os.environ.get("EMBED_BASE_URL", "").strip().rstrip("/"), "model": os.environ.get("EMBED_MODEL", "").strip(),
+         "input": os.environ.get("EMBED_INPUT", "").strip() or "none"}
+IMAGE = {"base": os.environ.get("IMAGE_EMBED_BASE_URL", "").strip().rstrip("/") or EMBED["base"], "model": os.environ.get("IMAGE_EMBED_MODEL", "").strip()}
+RERANK = {"base": os.environ.get("RERANK_BASE_URL", "").strip().rstrip("/") or EMBED["base"], "model": os.environ.get("RERANK_MODEL", "").strip()}
+RERANK_TOP = max(1, min(int(os.environ.get("RERANK_TOP") or 30), 100))
+DOCS_INDEX = os.environ.get("DOCS_INDEX", "").strip() or "docs_main"
+DOC_INDEX = re.compile(r"docs_[a-z0-9][a-z0-9_-]{0,60}")
+DOC_IMAGE = re.compile(r"[0-9a-f]{16}-[0-9a-f]{8}-[0-9a-f]{16}")
+DOC_LINK = re.compile(r"!\[[^\]]*\]\(/doc-image/[^)]*\)")
+POOL, OVER, RRF_K = 100, 8, 60      # 방법마다 후보 100개, 벡터는 권한 적용 전에 뽑히므로 8배를 요청
+
+
+def _model(base: str, path: str, body: dict) -> dict:
+    """임베딩·리랭커 서버 호출. 사용자의 Knox 토큰은 보내지 않습니다."""
+    if not base:
+        raise ServiceError("임베딩 주소가 없습니다 (EMBED_BASE_URL).")
+    key = os.environ.get("EMBED_API_KEY", "").strip()
+    head = {"Authorization": f"Bearer {key}"} if key else {}
+    for b in [base] + ([base[:-3] + "/openai/v1"] if base.endswith("/v1") and not base.endswith("/openai/v1") else []):
+        try:
+            r = requests.post(b + path, json=body, headers=head, verify=VERIFY, timeout=120, allow_redirects=False)
+        except requests.RequestException as e:
+            raise ServiceError(f"모델 서버 연결 실패: {type(e).__name__}")
+        if r.status_code != 404:
+            break
+    if r.status_code != 200:
+        raise ServiceError(f"모델 서버 오류 HTTP {r.status_code}: {r.text[:200]}")
+    try:
+        return r.json()
+    except ValueError:
+        raise ServiceError("모델 서버 응답이 JSON 이 아닙니다. 주소와 토큰을 확인하세요.")
+
+
+def _vector(text: str) -> list:
+    body = {"model": EMBED["model"], "input": [("query: " if EMBED["input"] == "e5" else "") + text], "encoding_format": "float"}
+    if EMBED["input"] == "nvidia":
+        body.update(input_type="query", truncate="END")
+    return _model(EMBED["base"], "/embeddings", body)["data"][0]["embedding"]
+
+
+def _image_vector(text: str) -> list:
+    return _model(IMAGE["base"], "/embeddings", {"model": IMAGE["model"], "encoding_format": "float", "messages": [
+        {"role": "user", "content": [{"type": "text", "text": text}]}]})["data"][0]["embedding"]
+
+
+def _doc_index(index: str) -> str:
+    index = (index or DOCS_INDEX).strip()
+    if not DOC_INDEX.fullmatch(index) or index.endswith("_images"):
+        raise ServiceError("문서 인덱스 이름은 docs_ 로 시작해야 합니다 (_images 는 이미지용).")
+    return index
+
+
 @tool(O)
+def opensearch_document_search(query_text: str, index: str = "", size: int = 8, find_images: bool = False) -> str:
+    """매뉴얼·지침·보고서 같은 비정형 문서를 찾습니다. 문서 내용에 관한 질문이면 다른 opensearch 도구보다 먼저 이것을 쓰세요.
+    키워드(BM25), 텍스트 벡터, 이미지 벡터 검색을 합쳐 순위를 매기며, 이 사용자가 볼 수 있는 문서만 나옵니다.
+    query_text 는 찾을 내용을 담은 한국어 문장, index 는 docs_ 로 시작하는 인덱스(비우면 기본값)입니다.
+    사용자가 사진·그림·도면을 찾거나 모습을 물으면 find_images=true 로 하세요.
+    답에는 문서 이름과 쪽을 적으세요. 결과의 text 에 ![이름](/doc-image/...) 이 있고 그 그림이 답에 도움이 되면 그 부분을 한 줄에 그대로 옮기세요. 그러면 화면에 그림이 보입니다. 이 주소를 새로 만들거나 고치지 마세요."""
+    index, size, notes, q = _doc_index(index), max(1, min(int(size), 20)), [], (query_text or "").strip()[:1000]
+    if not q:
+        raise ServiceError("query_text 가 비어 있습니다.")
+    try:
+        m = rest("opensearch", "GET", f"/{index}/_mapping")
+        meta = ((next(iter(m.values()), {}).get("mappings") or {}).get("_meta") or {}).get("om") or {}
+    except ServiceError:                    # 구조를 볼 권한이 없으면 설정이 맞다고 보고 검색합니다
+        meta = None
+    src, docs, ranked = {"excludes": ["vector"]}, {}, []
+
+    def find(ix, query, n, source):
+        d = rest("opensearch", "POST", f"/{ix}/_search", body={"size": n, "_source": source, "query": query})
+        return (d.get("hits") or {}).get("hits") or []
+
+    def add(name, hits):
+        docs.update({h["_id"]: h["_source"] for h in hits})
+        ranked.append((name, [h["_id"] for h in hits]))
+
+    def near(field, v):
+        return {"knn": {field: {"vector": v, "k": POOL * OVER}}}
+    # hybrid 질의는 문서 권한이 걸린 사용자에게 오류가 날 수 있어, 따로 검색하고 여기서 합칩니다
+    add("키워드", find(index, {"multi_match": {"query": q, "type": "most_fields", "fields": ["text", "title^2", "text.ident^3", "title.ident^3"]}}, POOL, src))
+    if not EMBED["model"]:
+        notes.append("임베딩 모델이 설정되지 않아 키워드로만 찾았습니다.")
+    elif meta is not None and (meta.get("model"), meta.get("input")) != (EMBED["model"], EMBED["input"]):
+        notes.append(f"인덱스의 임베딩 모델({meta.get('model')}, {meta.get('input')})이 설정과 달라 키워드로만 찾았습니다.")
+    else:
+        try:
+            add("텍스트 벡터", find(index, near("vector", _vector(q)), POOL, src))
+        except ServiceError as e:
+            notes.append(f"텍스트 벡터 검색을 하지 못했습니다: {e}")
+    if find_images and IMAGE["model"] and (meta is None or meta.get("image_model") == IMAGE["model"]):
+        try:
+            pos = {h["_id"]: n for n, h in enumerate(find(index + "_images", near("image_vector", _image_vector(q)), POOL, False))}
+            if pos:
+                hits = find(index, {"terms": {"image_ids": list(pos)}}, 500, src)
+                add("이미지 벡터", sorted(hits, key=lambda h: min(pos.get(i, POOL) for i in h["_source"].get("image_ids") or [""])))
+        except ServiceError as e:
+            notes.append(f"이미지 벡터 검색을 하지 못했습니다: {e}")
+    score, full, ranks, pics = {}, {}, {}, dict(ranked).get("이미지 벡터", [])
+    for name, keys in ranked:
+        for n, k in enumerate(keys, 1):
+            full[k] = full.get(k, 0) + 1 / (RRF_K + n)
+            if name != "이미지 벡터":       # 리랭커는 글만 읽으므로 글 순위는 따로 냅니다
+                score[k] = score.get(k, 0) + 1 / (RRF_K + n)
+            ranks.setdefault(k, {})[name] = n
+    order = sorted(score, key=lambda k: -score[k])[:POOL]
+    if RERANK["model"] and order:
+        head = order[:max(size, RERANK_TOP)]
+        try:
+            d = _model(RERANK["base"], "/rerank", {"model": RERANK["model"], "query": q, "documents": [
+                f"{docs[k].get('doc_name')}\n{DOC_LINK.sub('', docs[k].get('text') or '')}" for k in head]})
+            got = {head[int(x["index"])]: float(x["relevance_score"]) for x in d["results"]}
+            order = sorted(got, key=lambda k: -got[k])
+            full.update(got)
+        except (ServiceError, KeyError, TypeError, ValueError, IndexError) as e:
+            notes.append(f"리랭커를 쓰지 못해 순위 결합 결과입니다: {str(e)[:200]}")
+    mixed = {}                              # 그림을 찾는 질문이면 이미지 결과와 글 결과를 번갈아 놓습니다
+    for n in range(max(len(pics), len(order))):
+        mixed.update(dict.fromkeys(pics[n:n + 1] + order[n:n + 1]))
+    return {"index": index, "notes": notes, "hits": [
+        {"doc_name": docs[k].get("doc_name"), "page": docs[k].get("page"), "text": docs[k].get("text"), "classification": docs[k].get("classification"),
+         "score": round(full[k], 4), "ranks": ranks[k]} for k in list(mixed)[:size]]}
+
+
+def document_image(index: str, image_id: str) -> dict:
+    """이미지 하나를 이 사용자의 권한으로 읽습니다. _doc 조회에는 문서 권한이 걸리지 않으므로 반드시 _search 를 씁니다."""
+    if not DOC_IMAGE.fullmatch(image_id or ""):
+        raise ServiceError("이미지를 찾을 수 없습니다.")
+    d = rest("opensearch", "POST", f"/{_doc_index(index)}_images/_search",
+             body={"size": 1, "_source": ["mime", "data"], "query": {"ids": {"values": [image_id]}}})
+    hit = next(iter((d.get("hits") or {}).get("hits") or []), None)
+    if not hit or hit["_source"].get("mime") not in ("image/png", "image/jpeg"):
+        raise ServiceError("이미지가 없거나 볼 권한이 없습니다.")
+    return {"mime": hit["_source"]["mime"], "data": hit["_source"]["data"]}
+
+
+@tool(O and (os.environ.get("OPENSEARCH_MODEL_ID") or not EMBED["model"]))
 def opensearch_semantic_search(index: str, query_text: str, vector_field: str, k: int = 5, model_id: str = "") -> str:
     """벡터(semantic) 검색. 인덱스에 등록된 임베딩 모델(model_id)로 query_text를 벡터로 바꿔 neural 쿼리를 실행합니다."""
     mid = model_id or os.environ.get("OPENSEARCH_MODEL_ID", "")
@@ -925,6 +1067,12 @@ except Exception:  # noqa: BLE001
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--doc-image":     # 챗봇의 이미지 주소가 부릅니다
+        try:
+            print(json.dumps(document_image(sys.argv[2], sys.argv[3])))
+        except ServiceError as e:
+            print(json.dumps({"error": str(e)}, ensure_ascii=False))
+        return
     transport = os.environ.get("MCP_TRANSPORT") or ("http" if os.environ.get("CDSW_APP_PORT") else "stdio")
     if KERBEROS and transport != "stdio":  # HTTP로 띄우면 모든 요청이 서버를 띄운 사람의 티켓으로 실행됩니다
         raise SystemExit("CDP_AUTH=kerberos는 stdio에서만 쓸 수 있습니다.")

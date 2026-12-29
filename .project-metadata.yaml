@@ -39,6 +39,26 @@ environment_variables:
     default: ""
     description: "Knox 경유 OpenSearch(CSS) (예: https://<knox-host>:8443/gateway/cdp-proxy-token/opensearch)"
     required: false
+  DOCS_INDEX:
+    default: "docs_main"
+    description: "문서 검색 인덱스 이름 (Ontology Manager 에서 저장한 이름)"
+    required: false
+  EMBED_BASE_URL:
+    default: ""
+    description: "문서 검색 임베딩 주소 (…/v1). Ontology Manager 와 같은 값"
+    required: false
+  EMBED_MODEL:
+    default: ""
+    description: "텍스트 임베딩 모델 ID. 문서를 넣을 때와 같은 값"
+    required: false
+  IMAGE_EMBED_MODEL:
+    default: ""
+    description: "이미지 임베딩 모델 ID (선택)"
+    required: false
+  RERANK_MODEL:
+    default: ""
+    description: "리랭커 모델 ID (선택)"
+    required: false
   IMPALA_HOST:
     default: ""
     description: "Impala 호스트. Knox 경유면 Knox 호스트 (예: <knox-host>)"
