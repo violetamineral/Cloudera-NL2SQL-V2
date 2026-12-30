@@ -546,7 +546,7 @@ LLM에 넣은 내용 보기	Show what was sent to the LLM
 이 질문을 실행한 Knox 사용자	Knox user this question ran as
 LLM 호출 §회 도구 실행 §회 입력 § · 출력 § 모델 § 모니터링 ID §	LLM calls {0}, tool runs {1}, in {2} · out {3}, model {4}, monitoring ID {5}
 문서 통합 검색	Combined document search
-문서 인덱스 (Ontology Manager에서 저장한 이름)	Document index (the name used in Ontology Manager)
+문서 인덱스 (Ontology Manager에서 저장한 이름, 여러 개는 쉼표)	Document indexes (names used in Ontology Manager, separated by commas)
 문서 검색 임베딩 주소	Document search embedding address
 문서 검색 임베딩 모델 ID (문서를 넣을 때와 같은 값)	Document search embedding model ID (same as when loading documents)
 임베딩 입력 방식: none | e5 | nvidia	Embedding input format: none | e5 | nvidia

@@ -41,7 +41,7 @@ environment_variables:
     required: false
   DOCS_INDEX:
     default: "docs_main"
-    description: "문서 검색 인덱스 이름 (Ontology Manager 에서 저장한 이름)"
+    description: "문서 검색 인덱스 이름 (Ontology Manager 에서 저장한 이름, 여러 개는 쉼표)"
     required: false
   EMBED_BASE_URL:
     default: ""

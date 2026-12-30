@@ -39,7 +39,7 @@ Kerberos로 연결할 때 (Knox를 거치지 않고 서비스에 바로 연결, 
   EMBED_BASE_URL, EMBED_MODEL, EMBED_INPUT(none|e5|nvidia), EMBED_API_KEY
   IMAGE_EMBED_MODEL, RERANK_MODEL, RERANK_TOP(30)      (선택) 비우면 이미지 벡터 검색과 리랭커를 쓰지 않음
   IMAGE_EMBED_BASE_URL, RERANK_BASE_URL                (선택) 비우면 EMBED_BASE_URL 과 같은 서버
-  DOCS_INDEX           (선택) 문서 인덱스 이름, 기본 docs_main
+  DOCS_INDEX           (선택) 문서 인덱스 이름, 기본 docs_main. 여러 개는 쉼표로 (docs_manual,docs_product)
   <SVC>_AUTH_MODE      (선택) 서비스별 인증 방식 (RANGER_AUTH_MODE 등). 값은 KNOX_AUTH_MODE와 같음
   <SVC>_USER/<SVC>_PASSWORD (선택) Knox 토큰이 없을 때 쓸 서비스 계정 (데모용)
 """
@@ -935,8 +935,16 @@ def _image_vector(text: str) -> list:
         {"role": "user", "content": [{"type": "text", "text": text}]}]})["data"][0]["embedding"]
 
 
+def _doc_indexes(names: str) -> list:
+    """쉼표로 적은 인덱스 이름들. 비우면 설정한 문서 인덱스 모두"""
+    out = list(dict.fromkeys(_doc_index(x) for x in ((names or "").strip() or DOCS_INDEX).split(",") if x.strip()))
+    if not out or len(out) > 10:
+        raise ServiceError("문서 인덱스는 1~10개까지 쓸 수 있습니다.")
+    return out
+
+
 def _doc_index(index: str) -> str:
-    index = (index or DOCS_INDEX).strip()
+    index = (index or "").strip()
     if not DOC_INDEX.fullmatch(index) or index.endswith("_images"):
         raise ServiceError("문서 인덱스 이름은 docs_ 로 시작해야 합니다 (_images 는 이미지용).")
     return index
@@ -946,46 +954,67 @@ def _doc_index(index: str) -> str:
 def opensearch_document_search(query_text: str, index: str = "", size: int = 8, find_images: bool = False) -> str:
     """매뉴얼·지침·보고서 같은 비정형 문서를 찾습니다. 문서 내용에 관한 질문이면 다른 opensearch 도구보다 먼저 이것을 쓰세요.
     키워드(BM25), 텍스트 벡터, 이미지 벡터 검색을 합쳐 순위를 매기며, 이 사용자가 볼 수 있는 문서만 나옵니다.
-    query_text 는 찾을 내용을 담은 한국어 문장, index 는 docs_ 로 시작하는 인덱스(비우면 기본값)입니다.
+    query_text 는 찾을 내용을 담은 한국어 문장, index 는 비워 두면 설정된 문서 인덱스를 모두 찾습니다. 사용자가 특정 인덱스를 말했을 때만 docs_ 로 시작하는 이름을 넣으세요(여러 개는 쉼표).
     사용자가 사진·그림·도면을 찾거나 모습을 물으면 find_images=true 로 하세요.
     답에는 문서 이름과 쪽을 적으세요. 결과의 text 에 ![이름](/doc-image/...) 이 있고 그 그림이 답에 도움이 되면 그 부분을 한 줄에 그대로 옮기세요. 그러면 화면에 그림이 보입니다. 이 주소를 새로 만들거나 고치지 마세요."""
-    index, size, notes, q = _doc_index(index), max(1, min(int(size), 20)), [], (query_text or "").strip()[:1000]
+    size, notes, q = max(1, min(int(size), 20)), [], (query_text or "").strip()[:1000]
+    names = _doc_indexes(index)
     if not q:
         raise ServiceError("query_text 가 비어 있습니다.")
-    try:
-        m = rest("opensearch", "GET", f"/{index}/_mapping")
-        meta = ((next(iter(m.values()), {}).get("mappings") or {}).get("_meta") or {}).get("om") or {}
-    except ServiceError:                    # 구조를 볼 권한이 없으면 설정이 맞다고 보고 검색합니다
-        meta = None
-    src, docs, ranked = {"excludes": ["vector"]}, {}, []
+    src, docs, ranked, meta, failed = {"excludes": ["vector"]}, {}, [], {}, {}
 
     def find(ix, query, n, source):
         d = rest("opensearch", "POST", f"/{ix}/_search", body={"size": n, "_source": source, "query": query})
         return (d.get("hits") or {}).get("hits") or []
 
-    def add(name, hits):
-        docs.update({h["_id"]: h["_source"] for h in hits})
-        ranked.append((name, [h["_id"] for h in hits]))
+    def add(ix, hits):
+        docs.update({(ix, h["_id"]): h["_source"] for h in hits})
+        return [((ix, h["_id"]), h.get("_score") or 0) for h in hits]
+
+    def best(rows):                         # 같은 모델의 벡터 점수는 인덱스가 달라도 견줄 수 있어 함께 줄을 세웁니다
+        return [k for k, _ in sorted(rows, key=lambda x: -x[1])][:POOL]
 
     def near(field, v):
         return {"knn": {field: {"vector": v, "k": POOL * OVER}}}
-    # hybrid 질의는 문서 권한이 걸린 사용자에게 오류가 날 수 있어, 따로 검색하고 여기서 합칩니다
-    add("키워드", find(index, {"multi_match": {"query": q, "type": "most_fields", "fields": ["text", "title^2", "text.ident^3", "title.ident^3"]}}, POOL, src))
+    # hybrid 질의는 문서 권한이 걸린 사용자에게 오류가 날 수 있어, 따로 검색하고 여기서 합칩니다.
+    # 인덱스도 하나씩 부릅니다. 한꺼번에 부르면 하나라도 권한이 없을 때 모두 막힙니다
+    for ix in names:
+        try:
+            ranked.append(("키워드", [k for k, _ in add(ix, find(ix, {"multi_match": {
+                "query": q, "type": "most_fields", "fields": ["text", "title^2", "text.ident^3", "title.ident^3"]}}, POOL, src))]))
+        except ServiceError as e:
+            failed[ix] = str(e)
+            continue
+        try:
+            m = rest("opensearch", "GET", f"/{ix}/_mapping")
+            meta[ix] = ((next(iter(m.values()), {}).get("mappings") or {}).get("_meta") or {}).get("om") or {}
+        except ServiceError:                # 구조를 볼 권한이 없으면 설정이 맞다고 보고 검색합니다
+            meta[ix] = None
+    if len(failed) == len(names):
+        raise ServiceError(next(iter(failed.values())))
+    notes += [f"{ix} 는 검색하지 못했습니다: {e[:200]}" for ix, e in failed.items()]
     if not EMBED["model"]:
         notes.append("임베딩 모델이 설정되지 않아 키워드로만 찾았습니다.")
-    elif meta is not None and (meta.get("model"), meta.get("input")) != (EMBED["model"], EMBED["input"]):
-        notes.append(f"인덱스의 임베딩 모델({meta.get('model')}, {meta.get('input')})이 설정과 달라 키워드로만 찾았습니다.")
     else:
+        same = [ix for ix, x in meta.items() if x is None or (x.get("model"), x.get("input")) == (EMBED["model"], EMBED["input"])]
+        notes += [f"{ix}: 인덱스의 임베딩 모델({x.get('model')}, {x.get('input')})이 설정과 달라 키워드로만 찾았습니다." for ix, x in meta.items() if ix not in same]
         try:
-            add("텍스트 벡터", find(index, near("vector", _vector(q)), POOL, src))
+            v = _vector(q) if same else None
+            ranked.append(("텍스트 벡터", best([r for ix in same for r in add(ix, find(ix, near("vector", v), POOL, src))])))
         except ServiceError as e:
             notes.append(f"텍스트 벡터 검색을 하지 못했습니다: {e}")
-    if find_images and IMAGE["model"] and (meta is None or meta.get("image_model") == IMAGE["model"]):
+    with_pics = [ix for ix, x in meta.items() if x is None or x.get("image_model") == IMAGE["model"]]
+    if find_images and IMAGE["model"] and with_pics:
         try:
-            pos = {h["_id"]: n for n, h in enumerate(find(index + "_images", near("image_vector", _image_vector(q)), POOL, False))}
-            if pos:
-                hits = find(index, {"terms": {"image_ids": list(pos)}}, 500, src)
-                add("이미지 벡터", sorted(hits, key=lambda h: min(pos.get(i, POOL) for i in h["_source"].get("image_ids") or [""])))
+            v, rows = _image_vector(q), []
+            for ix in with_pics:
+                got = find(ix + "_images", near("image_vector", v), POOL, False)
+                pos = {h["_id"]: (h.get("_score") or 0, -n) for n, h in enumerate(got)}
+                if pos:
+                    hits = find(ix, {"terms": {"image_ids": list(pos)}}, 500, src)
+                    add(ix, hits)
+                    rows += [((ix, h["_id"]), max(pos.get(i, (0, -POOL)) for i in h["_source"].get("image_ids") or [""])) for h in hits]
+            ranked.append(("이미지 벡터", [k for k, _ in sorted(rows, key=lambda x: x[1], reverse=True)]))
         except ServiceError as e:
             notes.append(f"이미지 벡터 검색을 하지 못했습니다: {e}")
     score, full, ranks, pics = {}, {}, {}, dict(ranked).get("이미지 벡터", [])
@@ -1009,8 +1038,8 @@ def opensearch_document_search(query_text: str, index: str = "", size: int = 8, 
     mixed = {}                              # 그림을 찾는 질문이면 이미지 결과와 글 결과를 번갈아 놓습니다
     for n in range(max(len(pics), len(order))):
         mixed.update(dict.fromkeys(pics[n:n + 1] + order[n:n + 1]))
-    return {"index": index, "notes": notes, "hits": [
-        {"doc_name": docs[k].get("doc_name"), "page": docs[k].get("page"), "text": docs[k].get("text"), "classification": docs[k].get("classification"),
+    return {"index": ",".join(names), "notes": notes, "hits": [
+        {"index": k[0], "doc_name": docs[k].get("doc_name"), "page": docs[k].get("page"), "text": docs[k].get("text"), "classification": docs[k].get("classification"),
          "score": round(full[k], 4), "ranks": ranks[k]} for k in list(mixed)[:size]]}
 
 

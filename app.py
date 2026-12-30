@@ -4099,7 +4099,7 @@ const FIELDS={
     ["max_chars","LLM에 넣을 최대 글자 수","30000","number"],["hide_explore_tools","온톨로지에 테이블이 있으면 DB/테이블 목록 도구 숨기기","","bool"]],
   services:[["atlas_url","Atlas","https://<knox>:8443/gateway/cdp-proxy-api/atlas/api/atlas","addr"],["ranger_url","Ranger","https://<knox>:8443/gateway/cdp-proxy-api/ranger","addr"],
     ["opensearch_url","OpenSearch (CSS)","https://<knox>:8443/gateway/cdp-proxy-api/opensearch","addr"],["opensearch_model_id","OpenSearch 임베딩 모델 ID (semantic 검색, 선택)"],
-    ["docs_index","문서 인덱스 (Ontology Manager에서 저장한 이름)","docs_main"],["embed_base_url","문서 검색 임베딩 주소","https://model-server.<domain>/v1","addr"],["embed_model","문서 검색 임베딩 모델 ID (문서를 넣을 때와 같은 값)","BAAI/bge-m3"],
+    ["docs_index","문서 인덱스 (Ontology Manager에서 저장한 이름, 여러 개는 쉼표)","docs_manual,docs_product"],["embed_base_url","문서 검색 임베딩 주소","https://model-server.<domain>/v1","addr"],["embed_model","문서 검색 임베딩 모델 ID (문서를 넣을 때와 같은 값)","BAAI/bge-m3"],
     ["embed_input","임베딩 입력 방식: none | e5 | nvidia","none"],["embed_api_key","임베딩·리랭커 API 키 (비우면 LLM과 같은 서버이거나 CDP Access Key 방식일 때 LLM 토큰)","","password"],
     ["image_embed_model","이미지 임베딩 모델 ID (선택)","google/siglip2-base-patch16-224"],["image_embed_base_url","이미지 임베딩 주소 (비우면 임베딩 주소와 같음)","","addr"],
     ["rerank_model","리랭커 모델 ID (선택)","BAAI/bge-reranker-v2-m3"],["rerank_base_url","리랭커 주소 (비우면 임베딩 주소와 같음)","","addr"],["rerank_top","리랭커로 다시 정렬할 후보 수 (1~100)","30"],

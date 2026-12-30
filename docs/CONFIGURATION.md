@@ -64,7 +64,7 @@ Atlas(31443)나 Ranger(6182) 같은 서비스 직접 주소는 Kerberos(Negotiat
 | `SUGGESTIONS_JSON` | 코드 기본값 | 첫 화면 예제 질문 목록(JSON 배열). 화면에는 무작위로 3개가 나옵니다 |
 | `TEST_USERS` | `test_user` | 관리자의 "일반 사용자로 보기"에 쓰는 계정 이름 |
 | `OPENSEARCH_MODEL_ID` | (없음) | OpenSearch 의미 검색(neural)에 쓸 임베딩 모델 ID |
-| `DOCS_INDEX` | `docs_main` | 문서 통합 검색의 기본 인덱스 |
+| `DOCS_INDEX` | `docs_main` | 문서 통합 검색에서 찾을 인덱스. 여러 개는 쉼표로 적습니다(`docs_manual,docs_product`, 최대 10개). 권한이 없는 인덱스는 건너뛰고 `notes`에 남깁니다 |
 | `EMBED_BASE_URL`, `EMBED_MODEL`, `EMBED_INPUT` | (없음), (없음), `none` | 문서 통합 검색의 텍스트 임베딩. 문서를 넣을 때와 같은 값이어야 합니다 |
 | `EMBED_API_KEY` | (없음) | 임베딩·리랭커 서버의 키 |
 | `IMAGE_EMBED_MODEL`, `RERANK_MODEL` | (없음) | 이미지 임베딩과 리랭커 모델 ID(선택). 주소가 다르면 `IMAGE_EMBED_BASE_URL`, `RERANK_BASE_URL` |

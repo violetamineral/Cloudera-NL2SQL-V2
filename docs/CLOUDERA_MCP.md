@@ -117,7 +117,7 @@ REST 호출(Ranger, Atlas, OpenSearch) 시 Knox 토폴로지마다 허용 방식
 | `opensearch_list_indices` | `pattern="*"` | 시스템 인덱스(`.`)를 제외한 인덱스 목록(문서 수, 크기, 상태) 조회 |
 | `opensearch_get_mapping` | `index` | 인덱스 필드 매핑(`knn_vector` 필드 및 차원 확인용) 조회 |
 | `opensearch_search` | `index`, `query_dsl=""`, `size=10` | Query DSL(JSON 문자열) 기반 검색 (비우면 `match_all`, 벡터 필드는 결과에서 제외) |
-| `opensearch_document_search` | `query_text`, `index=""`, `size=8`, `find_images=False` | Ontology Manager로 넣은 문서 검색. 키워드·텍스트 벡터·이미지 벡터를 RRF로 합치고 리랭커로 정렬, 그림을 찾으면 이미지 결과를 번갈아 배치 (`EMBED_*`, `IMAGE_EMBED_*`, `RERANK_*`) |
+| `opensearch_document_search` | `query_text`, `index=""`, `size=8`, `find_images=False` | Ontology Manager로 넣은 문서 검색. `index`를 비우면 `DOCS_INDEX`의 모든 인덱스를 함께 찾습니다. 키워드·텍스트 벡터·이미지 벡터를 RRF로 합치고 리랭커로 정렬, 그림을 찾으면 이미지 결과를 번갈아 배치 (`EMBED_*`, `IMAGE_EMBED_*`, `RERANK_*`) |
 | `opensearch_semantic_search` | `index`, `query_text`, `vector_field`, `k=5`, `model_id=""` | 임베딩 모델(`model_id` 또는 `OPENSEARCH_MODEL_ID`) 기반 `neural` 벡터 검색 |
 | `opensearch_count` | `index`, `query_dsl=""` | 조건에 맞는 문서 수 반환 |
 | `opensearch_cluster_health` | 없음 | OpenSearch 클러스터 상태 조회 |
